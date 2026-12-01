@@ -166,7 +166,7 @@ aside{background:var(--card);border-left:1px solid var(--line);overflow:auto;pad
         <button data-azione="riordina">🧹 Riordina i blocchi</button>
         <button data-azione="numera">🔢 Numera i robot</button>
         <button data-azione="impostazioni">⚙️ Impostazioni</button>
-        <div class="tit" id="versioneApp">Versione 01-12-2026 · 10</div>
+        <div class="tit" id="versioneApp">Versione 01-12-2026 · 11</div>
       </div>
     </div>
   </header>
@@ -3155,7 +3155,7 @@ const ble = {
 // Simulatore (pista vista dall'alto, 1 pixel = 1 cm)
 // ---------------------------------------------------------------------
 // Due piste: "linea" (ovale nero + un ostacolo, 256 x 200 cm) e "slalom"
-// (4 birilli da 10 cm a 1 m l'uno dall'altro, 512 x 400 cm). 1 unità = 1 cm.
+// (4 birilli da 10 cm a 1 m l'uno dall'altro, 600 x 400 cm). 1 unità = 1 cm.
 const sim = {
   W: 256, H: 200, x: 0, y: 0, th: 0, testa: 90, ostacolo: { x: 200, y: 150, w: 26, h: 26, on: true },
   scenario: 'linea', birilli: [],
@@ -3175,7 +3175,7 @@ const sim = {
   },
   impostaScenario(nome) {
     this.scenario = nome;
-    if (nome === 'slalom') { this.W = 512; this.H = 400; this.birilli = [150, 250, 350, 450].map(x => ({ x, y: 200, r: 5 })); }
+    if (nome === 'slalom') { this.W = 600; this.H = 400; this.birilli = [150, 250, 350, 450].map(x => ({ x, y: 200, r: 5 })); }
     else { this.W = 256; this.H = 200; this.birilli = []; }
     const off = document.createElement('canvas'); off.width = this.W; off.height = this.H;
     const c = off.getContext('2d');
@@ -3224,7 +3224,9 @@ const sim = {
   },
   distanza() {
     const ang = this.th - (this.testa - 90) * Math.PI / 180;      // testa a 180 = guarda a sinistra
-    const d = Math.min(...[-7, 0, 7].map(g => this.raggio(ang + g * Math.PI / 180)));
+    // il sensore vero "vede" in un cono di circa ±15°: nella pista slalom lo imitiamo meglio
+    const raggi = this.scenario === 'slalom' ? [-12, -6, 0, 6, 12] : [-7, 0, 7];
+    const d = Math.min(...raggi.map(g => this.raggio(ang + g * Math.PI / 180)));
     return Math.max(0, Math.round(d - 12));
   },
   // stesso comportamento di passoLinea() nel programma del robot
@@ -3464,6 +3466,49 @@ const R = {
   async numero(n) { n = clamp(Math.round(Number(n) || 0), 0, 99); mostraAnteprima(immagineNumero(n)); await ble.invia(`N${n}\n`); },
   async disegno(hex) { mostraAnteprima(imgDa(hex)); await ble.invia(`Q${hex}\n`); },
 
+  // avanti "con gli occhi aperti": conta solo il tempo in cui il robot si muove davvero
+  async avantiSicuro(vel, sec, cm) {
+    vel = clamp(Math.round(Number(vel) || 0), 0, 100);
+    const lim = Math.max(1, Number(cm) || 15);
+    let resta = Math.max(0, Number(sec) || 0) * 1000, fermo = true, tPrima = 0;
+    while (resta > 0) {
+      this.controlla();
+      const d = await this.distanza();
+      const ora = performance.now();
+      if (!fermo) { resta -= ora - tPrima; tPrima = ora; }
+      if (resta <= 0) break;
+      if (d < lim) {
+        if (!fermo) { await this.motori(0, 0); fermo = true; await this.icona(8); }
+        await this.attendi(0.15);
+      } else if (fermo) {
+        await this.motori(vel, vel); fermo = false; tPrima = performance.now();
+      } else await sleep(Math.min(30, resta));
+    }
+    await this.motori(0, 0);
+  },
+
+  // finestra con una domanda: il programma aspetta la risposta
+  async chiediNumero(testo) {
+    let velo = $('veloChiedi');
+    if (!velo) {
+      velo = document.createElement('div'); velo.className = 'velo'; velo.id = 'veloChiedi';
+      velo.innerHTML = '<div class="finestra"><h2 id="chiediTesto"></h2><input type="number" id="chiediValore" inputmode="decimal">' +
+        '<div class="azioni"><button id="chiediOk" class="primario">OK</button></div></div>';
+      document.body.appendChild(velo);
+    }
+    const campo = $('chiediValore');
+    $('chiediTesto').textContent = testo || 'Scrivi un numero';
+    campo.value = '';
+    velo.classList.add('aperto');
+    setTimeout(() => campo.focus(), 50);
+    let fatto = false;
+    $('chiediOk').onclick = () => { fatto = true; };
+    campo.onkeydown = e => { if (e.key === 'Enter') fatto = true; };
+    try { while (!fatto) { this.controlla(); await sleep(50); } }
+    finally { velo.classList.remove('aperto'); }
+    return Number(String(campo.value).replace(',', '.')) || 0;
+  },
+
   async fermaTutto() {
     this.fermaLineaLocale();
     this.sx = 0; this.dx = 0;
@@ -3527,7 +3572,12 @@ Blockly.common.defineBlocksWithJsonArray([
   { type: 'ct_per_sempre', message0: 'per sempre %1 %2', args0: [{ type: 'input_dummy' }, { type: 'input_statement', name: 'DO' }],
     previousStatement: null, colour: COL.controllo },
   { type: 'ct_aspetta_finche', message0: 'aspetta finché %1', args0: [{ type: 'input_value', name: 'COND', check: 'Boolean' }],
-    previousStatement: null, nextStatement: null, colour: COL.controllo }
+    previousStatement: null, nextStatement: null, colour: COL.controllo },
+  { type: 'ct_chiedi_numero', message0: 'chiedi un numero %1', args0: [{ type: 'field_input', name: 'TESTO', text: 'Quanti birilli ci sono?' }],
+    output: 'Number', colour: COL.controllo, tooltip: 'Il programma si ferma, mostra la domanda e aspetta che qualcuno scriva un numero.' },
+  { type: 'mv_avanti_sicuro', message0: 'vai avanti velocità %1 %% per %2 secondi, ma fermati se un ostacolo è a meno di %3 cm',
+    args0: [num('VEL'), num('SEC'), num('CM')], inputsInline: true, previousStatement: null, nextStatement: null, colour: COL.movimento,
+    tooltip: 'Come "vai avanti", ma con la testa dritta controlla la strada: se c\'è un ostacolo si ferma e riparte quando la strada è libera.' }
 ]);
 
 // Blocco "mostra disegno" con anteprima cliccabile
@@ -3583,6 +3633,8 @@ f['mx_disegno'] = b => `await R.disegno('${(b.getFieldValue('HEX') || '').replac
 f['mx_spegni'] = () => 'await R.icona(0);\n';
 f['ct_aspetta'] = b => `await R.attendi(${v(b, 'SEC')});\n`;
 f['ct_per_sempre'] = b => `while (true) {\n  await R.ciclo();\n${gen.statementToCode(b, 'DO')}}\n`;
+f['ct_chiedi_numero'] = b => [`(await R.chiediNumero(${JSON.stringify(b.getFieldValue('TESTO') || '')}))`, Ord.ATOMIC];
+f['mv_avanti_sicuro'] = b => `await R.avantiSicuro(${v(b, 'VEL')}, ${v(b, 'SEC')}, ${v(b, 'CM', '15')});\n`;
 f['ct_aspetta_finche'] = b => `while (!(${v(b, 'COND', 'false')})) {\n  await R.ciclo();\n}\n`;
 
 // ---------------------------------------------------------------------
@@ -3595,6 +3647,7 @@ const toolbox = {
     { kind: 'category', name: 'Eventi', colour: COL.eventi, contents: [{ kind: 'block', type: 'ev_avvio' }] },
     { kind: 'category', name: 'Movimento', colour: COL.movimento, contents: [
       { kind: 'block', type: 'mv_avanti', inputs: { VEL: ombra(50), SEC: ombra(1) } },
+      { kind: 'block', type: 'mv_avanti_sicuro', inputs: { VEL: ombra(30), SEC: ombra(1), CM: ombra(15) } },
       { kind: 'block', type: 'mv_indietro', inputs: { VEL: ombra(50), SEC: ombra(1) } },
       { kind: 'block', type: 'mv_gira', inputs: { GRADI: ombra(90) } },
       { kind: 'block', type: 'mv_ruota', inputs: { VEL: ombra(40), SEC: ombra(1) } },
@@ -3624,7 +3677,8 @@ const toolbox = {
       { kind: 'block', type: 'controls_if' },
       { kind: 'block', type: 'controls_if', extraState: { hasElse: true } },
       { kind: 'block', type: 'controls_whileUntil' },
-      { kind: 'block', type: 'ct_aspetta_finche' }
+      { kind: 'block', type: 'ct_aspetta_finche' },
+      { kind: 'block', type: 'ct_chiedi_numero' }
     ] },
     { kind: 'category', name: 'Operatori', colour: COL.operatori, contents: [
       { kind: 'block', type: 'logic_compare', inputs: { A: ombra(0), B: ombra(20) } },
@@ -3778,45 +3832,86 @@ const inizio = (...blocchi) => ({ ...B('ev_avvio', { x: 40, y: 40 }), next: { bl
 const cmp = (op, a, bVal) => ({ block: B('logic_compare', { fields: { OP: op }, inputs: { A: { block: a }, B: N(bVal) } }) });
 
 // --- blocchi dell'esempio slalom ---
+// Per ogni birillo: il robot si ferma, gira la testa da 40° a 140° e cerca l'oggetto più vicino,
+// si gira verso di lui e si avvicina (se è lontano, a metà strada si ferma e lo cerca di nuovo); controlla che il lato dove vuole passare sia libero;
+// gira intorno al birillo e torna sulla fila. "lato" vale 1 (passa a destra) o -1 (passa a sinistra)
+// e cambia segno a ogni birillo: "gira a destra di 45 × lato" con lato = -1 gira a sinistra.
 const VAR = id => ({ type: 'variables_get', fields: { VAR: { id } } });
 const VARIABILI_ESEMPI = { slalom: [
-  { name: 'spostamento', id: 'v_spost' }, { name: 'testa_sinistra', id: 'v_tsx' }, { name: 'testa_destra', id: 'v_tdx' }] };
-const conVar = (fattore) => ({ shadow: { type: 'math_number', fields: { NUM: 1 } },
-  block: fattore === 1 ? VAR('v_spost') : B('math_arithmetic', { fields: { OP: 'MULTIPLY' }, inputs: { A: N(fattore), B: { block: VAR('v_spost') } } }) });
-const imposta = (id, valore) => B('variables_set', { fields: { VAR: { id } }, inputs: { VALUE: { block: B('math_number', { fields: { NUM: valore } }) } } });
-function spostati(primo, secondo, fattore) {        // diagonale a 45° per cambiare lato
-  return [B('mv_gira', { fields: { DIR: primo }, inputs: { GRADI: N(45) } }),
-          B('mv_avanti', { inputs: { VEL: N(30), SEC: conVar(fattore) } }),
-          B('mv_gira', { fields: { DIR: secondo }, inputs: { GRADI: N(45) } })];
-}
-// la testa guarda il birillo di lato mentre il robot avanza; appena lo "vede" (meno di 50 cm)
-// avanza ancora un po' per superarlo. Se dopo 3 secondi non l'ha visto va avanti lo stesso.
-function superaBirillo(varTesta, icona) {
-  return [B('se_testa', { inputs: { ANG: { shadow: { type: 'math_number', fields: { NUM: 90 } }, block: VAR(varTesta) } } }),
-          B('mx_icona', { fields: { ICONA: icona } }),
-          B('ct_azzera_cronometro'),
-          B('mv_motori', { inputs: { SX: N(30), DX: N(30) } }),
-          B('ct_aspetta_finche', { inputs: { COND: { block: B('logic_operation', { fields: { OP: 'OR' }, inputs: {
-            A: cmp('LT', B('se_distanza'), 50), B: cmp('GT', B('se_cronometro'), 3) } }) } } }),
-          B('mv_avanti', { inputs: { VEL: N(30), SEC: N(0.8) } }),
-          B('se_testa', { inputs: { ANG: N(90) } })];
-}
+  { name: 'numero_birilli', id: 'v_num' }, { name: 'superati', id: 'v_sup' }, { name: 'lato', id: 'v_lato' },
+  { name: 'spostamento', id: 'v_spost' }, { name: 'superamento', id: 'v_super' },
+  { name: 'angolo', id: 'v_ang' }, { name: 'rotazione', id: 'v_rot' }, { name: 'angolo_birillo', id: 'v_angb' }, { name: 'minima', id: 'v_min' }, { name: 'primo', id: 'v_primo' }, { name: 'ultimo', id: 'v_ultimo' }, { name: 'd', id: 'v_d' }] };
+const imposta = (id, valore) => B('variables_set', { fields: { VAR: { id } }, inputs: { VALUE: { block: typeof valore === 'number' ? B('math_number', { fields: { NUM: valore } }) : valore } } });
+const cambia = (id, n) => B('math_change', { fields: { VAR: { id } }, inputs: { DELTA: N(n) } });
+const conto = (op, a, b) => B('math_arithmetic', { fields: { OP: op }, inputs: { A: typeof a === 'number' ? N(a) : { block: a }, B: typeof b === 'number' ? N(b) : { block: b } } });
+const confronta = (op, a, b) => ({ block: B('logic_compare', { fields: { OP: op }, inputs: { A: { block: a }, B: typeof b === 'number' ? N(b) : { block: b } } }) });
+const conNum = (def, blocco) => ({ shadow: { type: 'math_number', fields: { NUM: def } }, block: blocco });
+const giraLato = dir => B('mv_gira', { fields: { DIR: dir }, inputs: { GRADI: conNum(45, conto('MULTIPLY', 45, VAR('v_lato'))) } });
+const avantiSicuro = idVar => B('mv_avanti_sicuro', { inputs: { VEL: N(30), SEC: conNum(1, VAR(idVar)), CM: N(15) } });
 function slalomBlocchi() {
-  return [
-    imposta('v_spost', 1.8),                                                         // quanto si allarga di lato
-    imposta('v_tsx', 170),                                                           // testa che guarda a sinistra
-    imposta('v_tdx', 10),                                                            // testa che guarda a destra
-    B('se_testa', { inputs: { ANG: N(90) } }),
-    B('mx_icona', { fields: { ICONA: '4' } }),
-    B('mv_motori', { inputs: { SX: N(30), DX: N(30) } }),
-    B('ct_aspetta_finche', { inputs: { COND: cmp('LT', B('se_distanza'), 30) } }),   // 1° birillo davanti
+  const cerca = [                                                                    // 1. cerca il birillo (fermo)
     B('mv_ferma'),
-    ...spostati('DX', 'SX', 1),                                                      // si mette a destra della fila
-    B('controls_repeat_ext', { inputs: { TIMES: N(2) }, statements: { DO: { block: catena(
-      ...superaBirillo('v_tsx', '6'),                                                // birillo a sinistra
-      ...spostati('SX', 'DX', 2),                                                    // passa sul lato sinistro
-      ...superaBirillo('v_tdx', '7'),                                                // birillo a destra
-      ...spostati('DX', 'SX', 2)) } } }),                                            // torna sul lato destro
+    imposta('v_min', 400), imposta('v_primo', 90), imposta('v_ultimo', 90), imposta('v_ang', 40),
+    B('controls_repeat_ext', { inputs: { TIMES: N(11) }, statements: { DO: { block: catena(
+      B('se_testa', { inputs: { ANG: conNum(90, VAR('v_ang')) } }),
+      imposta('v_d', B('se_distanza')),
+      // il sensore vede il birillo da più angoli vicini: ricorda il primo e l'ultimo, poi prende quello in mezzo
+      B('controls_if', { extraState: { elseIfCount: 1 },
+        inputs: { IF0: confronta('LT', VAR('v_d'), VAR('v_min')), IF1: confronta('LT', VAR('v_d'), conto('ADD', VAR('v_min'), 3)) },
+        statements: { DO0: { block: catena(imposta('v_min', VAR('v_d')), imposta('v_primo', VAR('v_ang')), imposta('v_ultimo', VAR('v_ang'))) },
+                      DO1: { block: imposta('v_ultimo', VAR('v_ang')) } } }),
+      cambia('v_ang', 10)) } } }),
+    B('se_testa', { inputs: { ANG: N(90) } }),
+    imposta('v_angb', conto('DIVIDE', conto('ADD', VAR('v_primo'), VAR('v_ultimo')), 2))];
+  // si gira verso il birillo e ricorda di quanto ha girato in tutto (per tornare poi parallelo alla fila)
+  const punta = () => [B('mv_gira', { fields: { DIR: 'SX' }, inputs: { GRADI: conNum(0, conto('MINUS', VAR('v_angb'), 90)) } }),
+    B('math_change', { fields: { VAR: { id: 'v_rot' } }, inputs: { DELTA: conNum(0, conto('MINUS', VAR('v_angb'), 90)) } })];
+  const lontano = [                                                                  // 2a. è lontano: si avvicina un po' e ricomincia
+    ...punta(),
+    B('ct_azzera_cronometro'),
+    B('mv_motori', { inputs: { SX: N(30), DX: N(30) } }),
+    B('ct_aspetta_finche', { inputs: { COND: { block: B('logic_operation', { fields: { OP: 'OR' }, inputs: {
+      A: confronta('LT', B('se_distanza'), 50), B: confronta('GT', B('se_cronometro'), 2) } }) } } }),
+    B('mv_ferma')];
+  const giro = [
+    // 2. si gira verso il birillo e si avvicina
+    ...punta(),
+    B('mx_icona', { fields: { ICONA: '4' } }),
+    B('ct_azzera_cronometro'),
+    B('mv_motori', { inputs: { SX: N(30), DX: N(30) } }),
+    B('ct_aspetta_finche', { inputs: { COND: { block: B('logic_operation', { fields: { OP: 'OR' }, inputs: {
+      A: confronta('LT', B('se_distanza'), 30), B: confronta('GT', B('se_cronometro'), 8) } }) } } }),
+    B('mv_ferma'),
+    // 3. il lato dove vuole passare è libero? Se no passa dall'altra parte
+    B('se_testa', { inputs: { ANG: conNum(45, conto('MINUS', 90, conto('MULTIPLY', 45, VAR('v_lato')))) } }),
+    B('controls_if', { inputs: { IF0: confronta('LT', B('se_distanza'), 50) }, statements: { DO0: { block:
+      imposta('v_lato', conto('MINUS', 0, VAR('v_lato'))) } } }),
+    B('se_testa', { inputs: { ANG: N(90) } }),
+    // 4. gira intorno al birillo e torna sulla fila
+    giraLato('DX'), avantiSicuro('v_spost'),
+    giraLato('SX'), avantiSicuro('v_super'),
+    giraLato('SX'), avantiSicuro('v_spost'),
+    giraLato('DX'),
+    B('mv_gira', { fields: { DIR: 'DX' }, inputs: { GRADI: conNum(0, VAR('v_rot')) } }),      // torna parallelo alla fila
+    imposta('v_rot', 0),
+    // 5. il prossimo birillo si passa dall'altra parte
+    imposta('v_lato', conto('MINUS', 0, VAR('v_lato'))),
+    cambia('v_sup', 1),
+    B('mx_numero', { inputs: { N: conNum(0, VAR('v_sup')) } })];
+  return [
+    imposta('v_num', B('ct_chiedi_numero', { fields: { TESTO: 'Quanti birilli ci sono?' } })),
+    imposta('v_spost', 1.6),                                                         // diagonale: circa 30 cm di lato
+    imposta('v_super', 1.2),                                                         // tratto dritto accanto al birillo
+    imposta('v_lato', 1),                                                            // il 1° birillo lo lascia a sinistra
+    imposta('v_sup', 0),
+    imposta('v_rot', 0),
+    B('controls_whileUntil', { fields: { MODE: 'WHILE' }, inputs: { BOOL: confronta('LT', VAR('v_sup'), VAR('v_num')) },
+      statements: { DO: { block: catena(...cerca,
+        B('controls_if', { extraState: { elseIfCount: 1, hasElse: true },
+          inputs: { IF0: confronta('GT', VAR('v_min'), 150), IF1: confronta('GT', VAR('v_min'), 60) }, statements: {
+          DO0: { block: catena(B('mx_icona', { fields: { ICONA: '2' } }), imposta('v_sup', VAR('v_num'))) },   // niente davanti: finito
+          DO1: { block: catena(...lontano) },
+          ELSE: { block: catena(...giro) } } })) } } }),
     B('mv_ferma'),
     B('mx_icona', { fields: { ICONA: '1' } })
   ];
@@ -3850,9 +3945,7 @@ const ESEMPI = {
     B('ct_aspetta', { inputs: { SEC: N(20) } }),
     B('mv_smetti_linea'),
     B('mx_icona', { fields: { ICONA: '1' } })),
-  // Slalom: 4 birilli in fila a 1 m. Il robot passa il 1° tenendolo a sinistra, il 2° a destra...
-  // La testa (servo) guarda il birillo di lato mentre il robot avanza: quando il birillo
-  // compare (distanza < 45) e poi sparisce (distanza > 70) il robot lo ha superato.
+  // Slalom: n birilli in fila a circa 1 m (il numero lo chiede all'inizio).
   slalom: inizio(...slalomBlocchi()),
   faccine: inizio(
     B('controls_repeat_ext', { inputs: { TIMES: N(3) }, statements: { DO: { block: catena(
