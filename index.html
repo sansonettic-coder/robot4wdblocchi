@@ -166,7 +166,7 @@ aside{background:var(--card);border-left:1px solid var(--line);overflow:auto;pad
         <button data-azione="riordina">🧹 Riordina i blocchi</button>
         <button data-azione="numera">🔢 Numera i robot</button>
         <button data-azione="impostazioni">⚙️ Impostazioni</button>
-        <div class="tit" id="versioneApp">Versione 01-12-2026 · 9</div>
+        <div class="tit" id="versioneApp">Versione 01-12-2026 · 10</div>
       </div>
     </div>
   </header>
@@ -3413,13 +3413,17 @@ const R = {
     }
     this.tDist = performance.now();
     if (ble.connesso) {
-      const r = await ble.chiedi('?D\n', 'D=');
+      let r = await ble.chiedi('?D\n', 'D=', 1200);
+      // una risposta persa ogni tanto via Bluetooth è normale: riprova una volta
+      if (r === null && ble.connesso) r = await ble.chiedi('?D\n', 'D=', 1500);
       if (r === null) {
         // nessuna risposta: non inventiamo un ostacolo, teniamo l'ultima misura (o "via libera")
-        this.avvisaUnaVolta('dist', 'Il robot non risponde alla richiesta di distanza: controlla che abbia il programma robot_4wd.ino v7 (riquadro giallo) e il sensore a ultrasuoni collegato a D12/D13.');
-        aggiornaSensori({ dist: 'nessuna risposta' });
+        this.distPerse = (this.distPerse || 0) + 1;
+        if (this.distPerse >= 3) this.avvisaUnaVolta('dist', 'Il robot non risponde più alla richiesta di distanza. Di solito sono le batterie scariche: quando partono motori e servo insieme la tensione cala e la scheda si riavvia (sulla matrice compare il numero del robot che lampeggia). Ricarica le batterie e riprova. Se succede anche con batterie cariche controlla il sensore a ultrasuoni (Trig D12, Echo D13).');
+        aggiornaSensori({ dist: '…' });
         d = this.ultimaDist === null ? 400 : this.ultimaDist;
       } else {
+        this.distPerse = 0;
         d = parseInt(r, 10) || 0;
         if (d >= 400) this.avvisaUnaVolta('dist400', 'Il sensore a ultrasuoni non riceve eco (400 cm = niente davanti). Se c\'è un oggetto vicino, controlla i cavi del sensore: Trig su D12, Echo su D13.');
         this.ultimaDist = d;
@@ -3437,7 +3441,7 @@ const R = {
       else {
         const r = await ble.chiedi('?L\n', 'L=');
         if (r === null) {
-          this.avvisaUnaVolta('linea', 'Il robot non risponde alla richiesta del sensore linea: controlla che abbia il programma robot_4wd.ino v7.');
+          this.avvisaUnaVolta('linea', 'Il robot non risponde alla richiesta del sensore linea: controlla le batterie e che abbia il programma robot_4wd.ino v10.');
           l = this.ultimaLinea || [0, 0, 0];
         } else {
           l = r.split(',').map(x => parseInt(x, 10) ? 1 : 0);
