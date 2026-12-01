@@ -159,13 +159,14 @@ aside{background:var(--card);border-left:1px solid var(--line);overflow:auto;pad
         <button data-esempio="ostacoli">3 · Evita gli ostacoli</button>
         <button data-esempio="linea">4 · Segui la linea</button>
         <button data-esempio="faccine">5 · Faccine e numeri</button>
+        <button data-esempio="slalom">6 · Slalom tra i birilli</button>
         <div class="sep"></div>
         <button data-azione="zoomPiu">➕ Ingrandisci blocchi</button>
         <button data-azione="zoomMeno">➖ Rimpicciolisci blocchi</button>
         <button data-azione="riordina">🧹 Riordina i blocchi</button>
         <button data-azione="numera">🔢 Numera i robot</button>
         <button data-azione="impostazioni">⚙️ Impostazioni</button>
-        <div class="tit" id="versioneApp">Versione 24-11-2026 · 7</div>
+        <div class="tit" id="versioneApp">Versione 01-12-2026 · 8</div>
       </div>
     </div>
   </header>
@@ -181,6 +182,7 @@ aside{background:var(--card);border-left:1px solid var(--line);overflow:auto;pad
         <div class="riga">
           <button id="riposiziona">↺ Riposiziona</button>
           <button id="ostacolo">🧱 Ostacolo</button>
+          <button id="scenario">🚧 Pista slalom</button>
         </div>
         <div class="nota" id="notaSim">Prova qui i programmi senza robot. Tocca la pista per spostare l'ostacolo.</div>
       </div>
@@ -3152,19 +3154,17 @@ const ble = {
 // ---------------------------------------------------------------------
 // Simulatore (pista vista dall'alto, 1 pixel = 1 cm)
 // ---------------------------------------------------------------------
+// Due piste: "linea" (ovale nero + un ostacolo, 256 x 200 cm) e "slalom"
+// (4 birilli da 10 cm a 1 m l'uno dall'altro, 512 x 400 cm). 1 unità = 1 cm.
 const sim = {
   W: 256, H: 200, x: 0, y: 0, th: 0, testa: 90, ostacolo: { x: 200, y: 150, w: 26, h: 26, on: true },
+  scenario: 'linea', birilli: [],
   pista: null, pistaDati: null, canvas: $('sim'), ctx: null, ultimo: 0,
   init() {
     this.ctx = this.canvas.getContext('2d');
-    const off = document.createElement('canvas'); off.width = this.W; off.height = this.H;
-    const c = off.getContext('2d');
-    c.fillStyle = '#fff'; c.fillRect(0, 0, this.W, this.H);
-    c.strokeStyle = '#111'; c.lineWidth = 12;
-    c.beginPath(); c.ellipse(118, 100, 88, 62, 0, 0, Math.PI * 2); c.stroke();
-    this.pista = off; this.pistaDati = c.getImageData(0, 0, this.W, this.H).data;
-    this.riposiziona();
+    this.impostaScenario('linea');
     this.canvas.addEventListener('pointerdown', e => {
+      if (this.scenario !== 'linea') return;
       const r = this.canvas.getBoundingClientRect();
       const px = (e.clientX - r.left) / r.width * this.W, py = (e.clientY - r.top) / r.height * this.H;
       this.ostacolo.x = clamp(px - this.ostacolo.w / 2, 0, this.W - this.ostacolo.w);
@@ -3173,15 +3173,39 @@ const sim = {
     });
     requestAnimationFrame(t => this.ciclo(t));
   },
-  riposiziona() { this.x = 118; this.y = 38; this.th = 0; this.testa = 90; },
+  impostaScenario(nome) {
+    this.scenario = nome;
+    if (nome === 'slalom') { this.W = 512; this.H = 400; this.birilli = [150, 250, 350, 450].map(x => ({ x, y: 200, r: 5 })); }
+    else { this.W = 256; this.H = 200; this.birilli = []; }
+    const off = document.createElement('canvas'); off.width = this.W; off.height = this.H;
+    const c = off.getContext('2d');
+    c.fillStyle = '#fff'; c.fillRect(0, 0, this.W, this.H);
+    if (nome === 'linea') { c.strokeStyle = '#111'; c.lineWidth = 12; c.beginPath(); c.ellipse(118, 100, 88, 62, 0, 0, Math.PI * 2); c.stroke(); }
+    else {                                       // righe leggere ogni 50 cm, per capire le distanze
+      c.strokeStyle = '#eef1f6'; c.lineWidth = 1;
+      for (let x = 50; x < this.W; x += 50) { c.beginPath(); c.moveTo(x, 0); c.lineTo(x, this.H); c.stroke(); }
+      for (let y = 50; y < this.H; y += 50) { c.beginPath(); c.moveTo(0, y); c.lineTo(this.W, y); c.stroke(); }
+    }
+    this.pista = off; this.pistaDati = c.getImageData(0, 0, this.W, this.H).data;
+    this.riposiziona();
+    if ($('scenario')) $('scenario').textContent = nome === 'slalom' ? '⭕ Pista linea' : '🚧 Pista slalom';
+    if ($('ostacolo')) $('ostacolo').disabled = nome !== 'linea' || ble.connesso;
+    if ($('notaSim')) aggiornaVista();
+  },
+  riposiziona() {
+    if (this.scenario === 'slalom') { this.x = 40; this.y = 200; } else { this.x = 118; this.y = 38; }
+    this.th = 0; this.testa = 90; this.tLineaPersa = 0;
+  },
   scuro(px, py) {
     px = Math.round(px); py = Math.round(py);
     if (px < 0 || py < 0 || px >= this.W || py >= this.H) return 0;
     return this.pistaDati[(py * this.W + px) * 4] < 100 ? 1 : 0;
   },
-  dentroOstacolo(px, py) {
+  dentroOstacolo(px, py, margine = 0) {
+    for (const b of this.birilli) if ((px - b.x) ** 2 + (py - b.y) ** 2 <= (b.r + margine) ** 2) return true;
+    if (this.scenario !== 'linea') return false;
     const o = this.ostacolo;
-    return o.on && px >= o.x && px <= o.x + o.w && py >= o.y && py <= o.y + o.h;
+    return o.on && px >= o.x - margine && px <= o.x + o.w + margine && py >= o.y - margine && py <= o.y + o.h + margine;
   },
   linea() {
     const avanti = 15, lat = [-7, 0, 7];
@@ -3189,13 +3213,18 @@ const sim = {
       this.x + Math.cos(this.th) * avanti - Math.sin(this.th) * l,
       this.y + Math.sin(this.th) * avanti + Math.cos(this.th) * l));
   },
-  distanza() {
-    const ang = this.th - (this.testa - 90) * Math.PI / 180;      // testa a 180 = guarda a sinistra
+  // come il sensore vero, "vede" un cono di circa 15°: tre raggi, vince il più corto
+  raggio(ang) {
     let d = 12;
     for (; d < 400; d++) {
       const px = this.x + Math.cos(ang) * d, py = this.y + Math.sin(ang) * d;
       if (px < 0 || py < 0 || px > this.W || py > this.H || this.dentroOstacolo(px, py)) break;
     }
+    return d;
+  },
+  distanza() {
+    const ang = this.th - (this.testa - 90) * Math.PI / 180;      // testa a 180 = guarda a sinistra
+    const d = Math.min(...[-7, 0, 7].map(g => this.raggio(ang + g * Math.PI / 180)));
     return Math.max(0, Math.round(d - 12));
   },
   // stesso comportamento di passoLinea() nel programma del robot
@@ -3215,7 +3244,7 @@ const sim = {
   ciclo(t) {
     const dt = Math.min(0.05, (t - (this.ultimo || t)) / 1000); this.ultimo = t;
     if (!ble.connesso) {
-      const vMax = 60;                                   // cm/s al 100%
+      const vMax = 90;                                   // cm/s al 100%
       let msx = R.sx, mdx = R.dx;
       if (this.lineaVel) [msx, mdx] = this.passoLinea(this.lineaVel);
       const vl = msx / 100 * vMax, vr = mdx / 100 * vMax;
@@ -3224,7 +3253,7 @@ const sim = {
       const carreggiata = (2 * v50) * T / (Math.PI / 2);
       const v = (vl + vr) / 2, w = (vl - vr) / carreggiata;   // y verso il basso: w positivo = gira a destra
       const nx = this.x + Math.cos(this.th) * v * dt, ny = this.y + Math.sin(this.th) * v * dt;
-      if (nx > 10 && ny > 10 && nx < this.W - 10 && ny < this.H - 10 && !this.dentroOstacolo(nx, ny)) { this.x = nx; this.y = ny; }
+      if (nx > 10 && ny > 10 && nx < this.W - 10 && ny < this.H - 10 && !this.dentroOstacolo(nx, ny, this.birilli.length ? 11 : 0)) { this.x = nx; this.y = ny; }
       this.th += w * dt;
     }
     this.disegna();
@@ -3235,12 +3264,17 @@ const sim = {
     c.setTransform(s, 0, 0, s, 0, 0);
     c.drawImage(this.pista, 0, 0);
     c.strokeStyle = '#c9ced8'; c.lineWidth = 2; c.strokeRect(1, 1, this.W - 2, this.H - 2);
-    if (this.ostacolo.on) { c.fillStyle = '#d9822b'; const o = this.ostacolo; c.fillRect(o.x, o.y, o.w, o.h); c.strokeStyle = '#8a4b12'; c.strokeRect(o.x, o.y, o.w, o.h); }
+    if (this.scenario === 'linea' && this.ostacolo.on) { c.fillStyle = '#d9822b'; const o = this.ostacolo; c.fillRect(o.x, o.y, o.w, o.h); c.strokeStyle = '#8a4b12'; c.strokeRect(o.x, o.y, o.w, o.h); }
+    for (const b of this.birilli) {             // birilli arancioni con anello bianco
+      c.fillStyle = '#f07b16'; c.beginPath(); c.arc(b.x, b.y, b.r, 0, Math.PI * 2); c.fill();
+      c.strokeStyle = '#ffffff'; c.lineWidth = 1.5; c.beginPath(); c.arc(b.x, b.y, b.r * 0.55, 0, Math.PI * 2); c.stroke();
+    }
     if (ble.connesso) {
       c.fillStyle = 'rgba(255,255,255,.82)'; c.fillRect(0, 0, this.W, this.H);
-      c.fillStyle = '#1d2330'; c.font = 'bold 15px system-ui'; c.textAlign = 'center';
-      c.fillText('Stai guidando il robot vero', this.W / 2, this.H / 2 - 4);
-      c.font = '12px system-ui'; c.fillText(ble.nome, this.W / 2, this.H / 2 + 16);
+      const k = this.W / 256;
+      c.fillStyle = '#1d2330'; c.font = `bold ${15 * k}px system-ui`; c.textAlign = 'center';
+      c.fillText('Stai guidando il robot vero', this.W / 2, this.H / 2 - 4 * k);
+      c.font = `${12 * k}px system-ui`; c.fillText(ble.nome, this.W / 2, this.H / 2 + 16 * k);
       return;
     }
     // raggio del sensore a ultrasuoni
@@ -3368,6 +3402,13 @@ const R = {
 
   async distanza() {
     let d;
+    // mentre il robot segue la linea, ogni misura lo distrae per qualche millesimo:
+    // al massimo una domanda ogni 250 ms, così continua a seguire bene la linea
+    if (ble.connesso && this.lineaVel && this.tDist) {
+      const attesa = 250 - (performance.now() - this.tDist);
+      if (attesa > 0) await sleep(attesa);
+    }
+    this.tDist = performance.now();
     if (ble.connesso) {
       const r = await ble.chiedi('?D\n', 'D=');
       if (r === null) {
@@ -3656,8 +3697,10 @@ function aggiornaVista() {
   $('titoloVista').textContent = on ? 'Robot connesso' : 'Simulatore';
   $('notaSim').textContent = on
     ? 'Il programma comanda il robot vero. Tieni spazio libero davanti al robot!'
-    : 'Prova qui i programmi senza robot. Tocca la pista per spostare l\'ostacolo.';
-  $('riposiziona').disabled = on; $('ostacolo').disabled = on;
+    : sim.scenario === 'slalom'
+      ? 'Pista slalom: 4 birilli da 10 cm a 1 m l\'uno dall\'altro. Prova l\'esempio 6 del menu ☰.'
+      : 'Prova qui i programmi senza robot. Tocca la pista per spostare l\'ostacolo.';
+  $('riposiziona').disabled = on; $('ostacolo').disabled = on || sim.scenario !== 'linea'; $('scenario').disabled = on;
 }
 
 // ---------------------------------------------------------------------
@@ -3719,6 +3762,44 @@ const catena = (...blocchi) => { for (let i = blocchi.length - 2; i >= 0; i--) b
 const inizio = (...blocchi) => ({ ...B('ev_avvio', { x: 40, y: 40 }), next: { block: catena(...blocchi) } });
 const cmp = (op, a, bVal) => ({ block: B('logic_compare', { fields: { OP: op }, inputs: { A: { block: a }, B: N(bVal) } }) });
 
+// --- blocchi dell'esempio slalom ---
+const VAR = id => ({ type: 'variables_get', fields: { VAR: { id } } });
+const VARIABILI_ESEMPI = { slalom: [{ name: 'spostamento', id: 'v_spost' }] };
+const conVar = (fattore) => ({ shadow: { type: 'math_number', fields: { NUM: 1 } },
+  block: fattore === 1 ? VAR('v_spost') : B('math_arithmetic', { fields: { OP: 'MULTIPLY' }, inputs: { A: N(fattore), B: { block: VAR('v_spost') } } }) });
+function spostati(primo, secondo, fattore) {        // diagonale a 45° per cambiare lato
+  return [B('mv_gira', { fields: { DIR: primo }, inputs: { GRADI: N(45) } }),
+          B('mv_avanti', { inputs: { VEL: N(30), SEC: conVar(fattore) } }),
+          B('mv_gira', { fields: { DIR: secondo }, inputs: { GRADI: N(45) } })];
+}
+function superaBirillo(angoloTesta, icona) {        // la testa guarda di lato mentre il robot avanza
+  return [B('se_testa', { inputs: { ANG: N(angoloTesta) } }),
+          B('mx_icona', { fields: { ICONA: icona } }),
+          B('mv_motori', { inputs: { SX: N(30), DX: N(30) } }),
+          B('ct_aspetta_finche', { inputs: { COND: cmp('LT', B('se_distanza'), 45) } }),
+          B('ct_aspetta_finche', { inputs: { COND: cmp('GT', B('se_distanza'), 70) } }),
+          B('mv_avanti', { inputs: { VEL: N(30), SEC: N(0.5) } }),
+          B('se_testa', { inputs: { ANG: N(90) } })];
+}
+function slalomBlocchi() {
+  return [
+    B('variables_set', { fields: { VAR: { id: 'v_spost' } }, inputs: { VALUE: { block: B('math_number', { fields: { NUM: 1.3 } }) } } }),
+    B('se_testa', { inputs: { ANG: N(90) } }),
+    B('mx_icona', { fields: { ICONA: '4' } }),
+    B('mv_motori', { inputs: { SX: N(30), DX: N(30) } }),
+    B('ct_aspetta_finche', { inputs: { COND: cmp('LT', B('se_distanza'), 30) } }),   // 1° birillo davanti
+    B('mv_ferma'),
+    ...spostati('DX', 'SX', 1),                                                      // si mette a destra della fila
+    B('controls_repeat_ext', { inputs: { TIMES: N(2) }, statements: { DO: { block: catena(
+      ...superaBirillo(170, '6'),                                                    // birillo a sinistra
+      ...spostati('SX', 'DX', 2),                                                    // passa sul lato sinistro
+      ...superaBirillo(10, '7'),                                                     // birillo a destra
+      ...spostati('DX', 'SX', 2)) } } }),                                            // torna sul lato destro
+    B('mv_ferma'),
+    B('mx_icona', { fields: { ICONA: '1' } })
+  ];
+}
+
 const ESEMPI = {
   primo: inizio(
     B('mx_icona', { fields: { ICONA: '1' } }),
@@ -3747,6 +3828,10 @@ const ESEMPI = {
     B('ct_aspetta', { inputs: { SEC: N(20) } }),
     B('mv_smetti_linea'),
     B('mx_icona', { fields: { ICONA: '1' } })),
+  // Slalom: 4 birilli in fila a 1 m. Il robot passa il 1° tenendolo a sinistra, il 2° a destra...
+  // La testa (servo) guarda il birillo di lato mentre il robot avanza: quando il birillo
+  // compare (distanza < 45) e poi sparisce (distanza > 70) il robot lo ha superato.
+  slalom: inizio(...slalomBlocchi()),
   faccine: inizio(
     B('controls_repeat_ext', { inputs: { TIMES: N(3) }, statements: { DO: { block: catena(
       B('mx_icona', { fields: { ICONA: '1' } }), B('ct_aspetta', { inputs: { SEC: N(0.6) } }),
@@ -3763,8 +3848,12 @@ function caricaStato(stato) {
 }
 function caricaEsempio(nome) {
   if (esecuzione.attiva) esecuzione.ferma();
-  caricaStato({ blocks: { languageVersion: 0, blocks: [ESEMPI[nome]] } });
-  sim.riposiziona();
+  const stato = { blocks: { languageVersion: 0, blocks: [ESEMPI[nome]] } };
+  if (VARIABILI_ESEMPI[nome]) stato.variables = VARIABILI_ESEMPI[nome];
+  caricaStato(stato);
+  if (nome === 'slalom') sim.impostaScenario('slalom');
+  else if (nome === 'linea' || nome === 'ostacoli') sim.impostaScenario('linea');
+  else sim.riposiziona();
 }
 
 // ---------------------------------------------------------------------
@@ -4103,6 +4192,7 @@ $('avvia').onclick = () => esecuzione.avvia();
 $('ferma').onclick = () => esecuzione.ferma();
 $('riposiziona').onclick = () => sim.riposiziona();
 $('ostacolo').onclick = () => { sim.ostacolo.on = !sim.ostacolo.on; };
+$('scenario').onclick = () => sim.impostaScenario(sim.scenario === 'slalom' ? 'linea' : 'slalom');
 addEventListener('keydown', e => { if (e.key === 'Escape') { esecuzione.ferma(); document.querySelectorAll('.velo').forEach(v => v.classList.remove('aperto')); } });
 document.addEventListener('visibilitychange', () => { if (document.hidden && esecuzione.attiva) esecuzione.ferma(); });
 
