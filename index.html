@@ -166,7 +166,7 @@ aside{background:var(--card);border-left:1px solid var(--line);overflow:auto;pad
         <button data-azione="riordina">🧹 Riordina i blocchi</button>
         <button data-azione="numera">🔢 Numera i robot</button>
         <button data-azione="impostazioni">⚙️ Impostazioni</button>
-        <div class="tit" id="versioneApp">Versione 01-12-2026 · 8</div>
+        <div class="tit" id="versioneApp">Versione 01-12-2026 · 9</div>
       </div>
     </div>
   </header>
@@ -3400,6 +3400,9 @@ const R = {
     await this.ruota(dir, 50, impostazioni.taratura * gradi / 90 / 1000);
   },
 
+  t0: 0,
+  azzeraCronometro() { this.t0 = performance.now(); },
+  cronometro() { return Math.round((performance.now() - this.t0) / 100) / 10; },
   async distanza() {
     let d;
     // mentre il robot segue la linea, ogni misura lo distrae per qualche millesimo:
@@ -3503,6 +3506,9 @@ Blockly.common.defineBlocksWithJsonArray([
     output: 'Boolean', colour: COL.sensori },
   { type: 'se_testa', message0: 'gira la testa a %1 gradi', args0: [num('ANG')], inputsInline: true,
     previousStatement: null, nextStatement: null, colour: COL.sensori, tooltip: '90 = dritto, 160 = sinistra, 20 = destra.' },
+  { type: 'se_cronometro', message0: 'cronometro (secondi)', output: 'Number', colour: COL.sensori,
+    tooltip: 'Secondi passati dall\'avvio del programma o dall\'ultimo "azzera il cronometro".' },
+  { type: 'ct_azzera_cronometro', message0: 'azzera il cronometro', previousStatement: null, nextStatement: null, colour: COL.sensori },
 
   { type: 'mx_icona', message0: 'mostra icona %1', args0: [{ type: 'field_dropdown', name: 'ICONA', options: [
       ['😊 sorriso', '1'], ['☹️ triste', '2'], ['❤️ cuore', '3'], ['⬆️ freccia avanti', '4'], ['⬇️ freccia indietro', '5'],
@@ -3565,6 +3571,8 @@ f['mv_smetti_linea'] = () => 'await R.smettiLinea();\n';
 f['se_distanza'] = () => ['(await R.distanza())', Ord.ATOMIC];
 f['se_linea'] = b => [`(await R.linea(${b.getFieldValue('POS')}))`, Ord.ATOMIC];
 f['se_testa'] = b => `await R.testa(${v(b, 'ANG', '90')});\n`;
+f['se_cronometro'] = () => ['R.cronometro()', Ord.FUNCTION_CALL];
+f['ct_azzera_cronometro'] = () => 'R.azzeraCronometro();\n';
 f['mx_icona'] = b => `await R.icona(${b.getFieldValue('ICONA')});\n`;
 f['mx_numero'] = b => `await R.numero(${v(b, 'N')});\n`;
 f['mx_disegno'] = b => `await R.disegno('${(b.getFieldValue('HEX') || '').replace(/[^0-9a-fA-F]/g, '')}');\n`;
@@ -3595,7 +3603,9 @@ const toolbox = {
     { kind: 'category', name: 'Sensori', colour: COL.sensori, contents: [
       { kind: 'block', type: 'se_distanza' },
       { kind: 'block', type: 'se_linea' },
-      { kind: 'block', type: 'se_testa', inputs: { ANG: ombra(90) } }
+      { kind: 'block', type: 'se_testa', inputs: { ANG: ombra(90) } },
+      { kind: 'block', type: 'se_cronometro' },
+      { kind: 'block', type: 'ct_azzera_cronometro' }
     ] },
     { kind: 'category', name: 'Matrice', colour: COL.matrice, contents: [
       { kind: 'block', type: 'mx_icona' },
@@ -3664,6 +3674,7 @@ const esecuzione = {
     } catch (e) { registra('Errore nel programma: ' + e.message, true); return; }
 
     this.attiva = true; this.stop = false; aggiornaPulsanti();
+    R.azzeraCronometro();
     R.avvisati = {}; R.ultimaLinea = null; R.ultimaDist = null;
     registra('▶ Programma avviato');
     try {
@@ -3764,26 +3775,33 @@ const cmp = (op, a, bVal) => ({ block: B('logic_compare', { fields: { OP: op }, 
 
 // --- blocchi dell'esempio slalom ---
 const VAR = id => ({ type: 'variables_get', fields: { VAR: { id } } });
-const VARIABILI_ESEMPI = { slalom: [{ name: 'spostamento', id: 'v_spost' }] };
+const VARIABILI_ESEMPI = { slalom: [
+  { name: 'spostamento', id: 'v_spost' }, { name: 'testa_sinistra', id: 'v_tsx' }, { name: 'testa_destra', id: 'v_tdx' }] };
 const conVar = (fattore) => ({ shadow: { type: 'math_number', fields: { NUM: 1 } },
   block: fattore === 1 ? VAR('v_spost') : B('math_arithmetic', { fields: { OP: 'MULTIPLY' }, inputs: { A: N(fattore), B: { block: VAR('v_spost') } } }) });
+const imposta = (id, valore) => B('variables_set', { fields: { VAR: { id } }, inputs: { VALUE: { block: B('math_number', { fields: { NUM: valore } }) } } });
 function spostati(primo, secondo, fattore) {        // diagonale a 45° per cambiare lato
   return [B('mv_gira', { fields: { DIR: primo }, inputs: { GRADI: N(45) } }),
           B('mv_avanti', { inputs: { VEL: N(30), SEC: conVar(fattore) } }),
           B('mv_gira', { fields: { DIR: secondo }, inputs: { GRADI: N(45) } })];
 }
-function superaBirillo(angoloTesta, icona) {        // la testa guarda di lato mentre il robot avanza
-  return [B('se_testa', { inputs: { ANG: N(angoloTesta) } }),
+// la testa guarda il birillo di lato mentre il robot avanza; appena lo "vede" (meno di 50 cm)
+// avanza ancora un po' per superarlo. Se dopo 3 secondi non l'ha visto va avanti lo stesso.
+function superaBirillo(varTesta, icona) {
+  return [B('se_testa', { inputs: { ANG: { shadow: { type: 'math_number', fields: { NUM: 90 } }, block: VAR(varTesta) } } }),
           B('mx_icona', { fields: { ICONA: icona } }),
+          B('ct_azzera_cronometro'),
           B('mv_motori', { inputs: { SX: N(30), DX: N(30) } }),
-          B('ct_aspetta_finche', { inputs: { COND: cmp('LT', B('se_distanza'), 45) } }),
-          B('ct_aspetta_finche', { inputs: { COND: cmp('GT', B('se_distanza'), 70) } }),
-          B('mv_avanti', { inputs: { VEL: N(30), SEC: N(0.5) } }),
+          B('ct_aspetta_finche', { inputs: { COND: { block: B('logic_operation', { fields: { OP: 'OR' }, inputs: {
+            A: cmp('LT', B('se_distanza'), 50), B: cmp('GT', B('se_cronometro'), 3) } }) } } }),
+          B('mv_avanti', { inputs: { VEL: N(30), SEC: N(0.8) } }),
           B('se_testa', { inputs: { ANG: N(90) } })];
 }
 function slalomBlocchi() {
   return [
-    B('variables_set', { fields: { VAR: { id: 'v_spost' } }, inputs: { VALUE: { block: B('math_number', { fields: { NUM: 1.3 } }) } } }),
+    imposta('v_spost', 1.8),                                                         // quanto si allarga di lato
+    imposta('v_tsx', 170),                                                           // testa che guarda a sinistra
+    imposta('v_tdx', 10),                                                            // testa che guarda a destra
     B('se_testa', { inputs: { ANG: N(90) } }),
     B('mx_icona', { fields: { ICONA: '4' } }),
     B('mv_motori', { inputs: { SX: N(30), DX: N(30) } }),
@@ -3791,9 +3809,9 @@ function slalomBlocchi() {
     B('mv_ferma'),
     ...spostati('DX', 'SX', 1),                                                      // si mette a destra della fila
     B('controls_repeat_ext', { inputs: { TIMES: N(2) }, statements: { DO: { block: catena(
-      ...superaBirillo(170, '6'),                                                    // birillo a sinistra
+      ...superaBirillo('v_tsx', '6'),                                                // birillo a sinistra
       ...spostati('SX', 'DX', 2),                                                    // passa sul lato sinistro
-      ...superaBirillo(10, '7'),                                                     // birillo a destra
+      ...superaBirillo('v_tdx', '7'),                                                // birillo a destra
       ...spostati('DX', 'SX', 2)) } } }),                                            // torna sul lato destro
     B('mv_ferma'),
     B('mx_icona', { fields: { ICONA: '1' } })
